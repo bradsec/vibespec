@@ -85,16 +85,35 @@ function cacheHitRate(data) {
 function getGitInfo(cwd) {
   const opts = { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 1000 };
   const run = args => { try { return execFileSync('git', args, opts).trim(); } catch (_) { return null; } };
-  if (run(['rev-parse', '--git-dir']) === null) return null;
-  const branch = run(['symbolic-ref', '--short', 'HEAD']) || run(['rev-parse', '--short', 'HEAD']) || '?';
-  const statusLines = run(['--no-optional-locks', 'status', '--porcelain']) || '';
-  const dirtyCount  = statusLines ? statusLines.split('\n').filter(Boolean).length : 0;
+  // One call gives branch, ahead/behind and changed files. It fails outside a
+  // repo, without git, or on timeout; omit Git then rather than show "clean".
+  const status = run(['--no-optional-locks', 'status', '--porcelain=v2', '--branch']);
+  if (status === null) return null;
+  return parseGitStatus(status);
+}
+
+// Parses `git status --porcelain=v2 --branch` output.
+function parseGitStatus(status) {
+  let oid = null;
+  let head = null;
   let unpushed = 0;
-  let behind   = 0;
-  if (run(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'])) {
-    unpushed = parseInt(run(['--no-optional-locks', 'rev-list', '--count', '@{u}..HEAD']), 10) || 0;
-    behind   = parseInt(run(['--no-optional-locks', 'rev-list', '--count', 'HEAD..@{u}']), 10) || 0;
+  let behind = 0;
+  let dirtyCount = 0;
+  for (const line of status.split('\n')) {
+    if (!line) continue;
+    if (!line.startsWith('# ')) { dirtyCount++; continue; }
+    const [key, ...rest] = line.slice(2).split(' ');
+    if (key === 'branch.oid') oid = rest[0];
+    else if (key === 'branch.head') head = rest[0];
+    else if (key === 'branch.ab') {
+      unpushed = Math.abs(parseInt(rest[0], 10)) || 0;
+      behind   = Math.abs(parseInt(rest[1], 10)) || 0;
+    }
   }
+  // Detached HEAD shows the short SHA, like `git rev-parse --short`.
+  const branch = head && head !== '(detached)'
+    ? head
+    : (oid && oid !== '(initial)' ? oid.slice(0, 7) : '?');
   return { branch, dirtyCount, unpushed, behind };
 }
 

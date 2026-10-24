@@ -326,10 +326,12 @@ process.stdin.on('end', () => {
 
     // ── Cache hit rate ─────────────────────────────────────────────────────
     // Session-wide when prompt_cache is present, else the per-turn estimate.
+    // The ratio is historical, so mark a cold cache: the next request rebuilds it.
     let cachePart = '';
     const hitRate = cacheHitRate(data);
     if (hitRate != null) {
       cachePart = cacheBar('CACHE', hitRate, 6);
+      if (data.prompt_cache?.warm === false) cachePart += ' ' + amber('cold');
     }
 
     // ── Rate limit bars (claude.ai subscription only) ──────────────────────
@@ -412,11 +414,12 @@ process.stdin.on('end', () => {
           .join(dotSep)
       : null;
 
-    const line1For = ({ account, bars, resets }) => {
+    const shortName = (name, max) => ([...name].length > max ? [...name].slice(0, max - 1).join('') + '…' : name);
+    const line1For = ({ account, bars, resets, nameMax = Infinity }) => {
       const leftParts = [
         account ? acctPart : null,
         softBlue(model) + effort,
-        sessionName ? bold(yellow(sessionName)) : null,
+        sessionName ? bold(yellow(shortName(sessionName, nameMax))) : null,
       ].filter(Boolean).join(sep);
       const rightParts = [
         ctxPart(bars ? 8 : 4),
@@ -427,21 +430,28 @@ process.stdin.on('end', () => {
       return rightParts ? leftParts + sep + rightParts : leftParts;
     };
     // Narrow terminals: drop the account first, then shorten the bars, then
-    // the reset times.
+    // the reset times, then the session name.
     const line1 = fitLine([
       { account: true, bars: true, resets: true },
       { account: false, bars: true, resets: true },
       { account: false, bars: false, resets: true },
       { account: false, bars: false, resets: false },
+      { account: false, bars: false, resets: false, nameMax: 16 },
     ].map(line1For));
 
-    // Line 2: dir (+ remote) · git · tokens · cost · cache; the remote goes
-    // first when it doesn't fit.
-    const line2For = (withRemote) => {
+    // Line 2: dir (+ remote) · git · tokens · cost · cache; when it doesn't
+    // fit, drop the remote, then the token counts, then the cost.
+    const line2For = (withRemote, withTokens, withCost) => {
       const dirPart = white(dirname) + (withRemote && remoteLabel ? dotSep + mutedGray(remoteLabel) : '');
-      return [dirPart, gitPart, tokenPart, costPart, cachePart].filter(Boolean).join(dotSep);
+      return [dirPart, gitPart, withTokens ? tokenPart : '', withCost ? costPart : '', cachePart]
+        .filter(Boolean).join(dotSep);
     };
-    const line2Parts = fitLine([line2For(true), line2For(false)]);
+    const line2Parts = fitLine([
+      line2For(true, true, true),
+      line2For(false, true, true),
+      line2For(false, false, true),
+      line2For(false, false, false),
+    ]);
     const output     = line2Parts
       ? line1 + '\n' + line2Parts
       : line1;

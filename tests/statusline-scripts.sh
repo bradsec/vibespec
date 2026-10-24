@@ -142,6 +142,19 @@ assert_has "$out" "GIT main · ~2 · ↑1" "cc git status from porcelain v2"
 g checkout -q --detach
 out="$(run cc-statusline.js "{\"cwd\":\"$repo\",\"session_id\":\"git2\"}")"
 case "$out" in *"GIT main"*) fail "cc detached HEAD shows a branch: $out" ;; esac
+g checkout -q main
+out="$(run antigravity-statusline.js "{\"cwd\":\"$repo\"}")"
+assert_has "$out" "GIT main · ~2 · ↑1" "antigravity git status from porcelain v2"
+# A failing or timed-out git status must not render as a clean tree.
+mkdir -p "$TEST_TMP/failgit"
+cat > "$TEST_TMP/failgit/git" <<EOF
+#!/usr/bin/env bash
+for arg in "\$@"; do [[ "\$arg" == status ]] && exit 1; done
+exec $(command -v git) "\$@"
+EOF
+chmod +x "$TEST_TMP/failgit/git"
+out="$(PATH="$TEST_TMP/failgit:$PATH" run antigravity-statusline.js "{\"cwd\":\"$repo\"}")"
+case "$out" in *"GIT"*) fail "antigravity shows git after git failed: $out" ;; esac
 
 # Colors: NO_COLOR turns them off; critical usage is bold, not blinking.
 busy='{"model":{"display_name":"Opus"},"context_window":{"used_percentage":40},"rate_limits":{"five_hour":{"used_percentage":95,"resets_at":1799999999},"seven_day":{"used_percentage":20,"resets_at":1799999999}}}'
@@ -161,6 +174,13 @@ assert_has "$no_account" "CTX ███░░░░░" "cc narrow keeps full ba
 tight="$(line1 20)"
 assert_has "$tight" "CTX ██░░ 40%" "cc tight shortens bars"
 assert_lacks "$tight" "↺" "cc tight drops reset times"
+
+# At 80 columns a long session name and full line 2 still fit.
+long='{"model":{"display_name":"Opus"},"effort":{"level":"xhigh"},"session_name":"a very long session name that overflows","context_window":{"used_percentage":40,"total_input_tokens":80000,"total_output_tokens":12000,"context_window_size":1000000},"cost":{"total_cost_usd":3.2},"prompt_cache":{"hit_ratio":0.9,"warm":false},"rate_limits":{"five_hour":{"used_percentage":30,"resets_at":1799999999},"seven_day":{"used_percentage":20,"resets_at":1799999999}}}'
+while IFS= read -r line; do
+    [[ ${#line} -le 80 ]] || fail "cc line exceeds 80 columns (${#line}): $line"
+done < <(printf '%s' "$long" | COLUMNS=80 node "$ROOT/statuslines/cc-statusline.js" | sed -E 's/\x1b\[[0-9;]*m//g')
+assert_has "$(run cc-statusline.js "$long")" "90% cold" "cc marks a cold prompt cache"
 
 # Account info is re-read when ~/.claude.json changes.
 printf '%s' '{"oauthAccount":{"displayName":"Alexandra"}}' > "$CLAUDE_CONFIG_DIR/.claude.json"
