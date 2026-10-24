@@ -143,7 +143,7 @@ test_cc_install_writes_settings_without_node() {
     local bin="$TMPDIR/no-node-bin"
     mkdir -p "$bin"
     local tool
-    for tool in bash dirname mkdir cp chmod python3; do
+    for tool in bash dirname basename mkdir mktemp cp mv rm chmod python3; do
         ln -sf "$(command -v "$tool")" "$bin/$tool"
     done
     HOME="$home" PATH="$bin" bash "$ROOT/statuslines/cc-install.sh" >/dev/null
@@ -285,7 +285,7 @@ for runtime in ("python3", "node"):
         raise SystemExit("Node.js is required to test the JSON fallback")
     bindir = tmp / (runtime + "-bin")
     bindir.mkdir()
-    for tool in ("bash", "dirname", "mkdir", "cp", "chmod", runtime):
+    for tool in ("bash", "dirname", "basename", "mkdir", "mktemp", "cp", "mv", "rm", "chmod", runtime):
         (bindir / tool).symlink_to(shutil.which(tool))
     for name, directory in (("cc", ".claude"), ("antigravity", ".gemini/antigravity-cli")):
         home = tmp / (runtime + name + " space'$(false)`false`$HOME")

@@ -12,18 +12,29 @@ echo "Installing Claude Code statusline..."
 mkdir -p "$CLAUDE_CONFIG_DIR/hooks"
 
 LOCAL_JS="$(dirname "${BASH_SOURCE[0]}")/cc-statusline.js"
+# Stage beside the destination and rename into place, so a failed or
+# truncated download never replaces a working formatter.
+# The staged copy keeps its .js name, which node --check requires.
+HOOK_TMP_DIR="$(mktemp -d "${HOOK_DEST}.XXXXXX")"
+trap 'rm -rf "$HOOK_TMP_DIR"' EXIT
+HOOK_TMP="$HOOK_TMP_DIR/$(basename "$HOOK_DEST")"
 if [[ -f "$LOCAL_JS" ]]; then
-    cp "$LOCAL_JS" "$HOOK_DEST"
+    cp "$LOCAL_JS" "$HOOK_TMP"
 elif command -v curl &>/dev/null; then
-    curl -fsSL "${REPO_RAW}/statuslines/cc-statusline.js" -o "$HOOK_DEST"
+    curl -fsSL "${REPO_RAW}/statuslines/cc-statusline.js" -o "$HOOK_TMP"
 elif command -v wget &>/dev/null; then
-    wget -qO "$HOOK_DEST" "${REPO_RAW}/statuslines/cc-statusline.js"
+    wget -qO "$HOOK_TMP" "${REPO_RAW}/statuslines/cc-statusline.js"
 else
     echo "Error: neither curl nor wget found and no local copy available." >&2
     exit 1
 fi
+if command -v node &>/dev/null && ! node --check "$HOOK_TMP"; then
+    echo "Error: downloaded formatter failed a syntax check; kept $HOOK_DEST unchanged." >&2
+    exit 1
+fi
 
-chmod +x "$HOOK_DEST"
+chmod +x "$HOOK_TMP"
+mv -f "$HOOK_TMP" "$HOOK_DEST"
 echo "Installed: $HOOK_DEST"
 
 # Embed the absolute node path so the statusline works under the non-login
