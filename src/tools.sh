@@ -46,7 +46,7 @@ install_nvm() {
         sudo apt autoremove -y 2>/dev/null || true
     fi
     print_message info "Running nvm installer..."
-    curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/master/install.sh | bash
+    curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/master/install.sh | bash || return 1
     print_message success "nvm installed."
     record_install "tool:nvm" "tool" "nvm installer" "$HOME/.nvm/nvm.sh"
     print_message warning "Restart terminal, then run: nvm install --lts && nvm use --delete-prefix --lts"
@@ -86,9 +86,9 @@ install_node_lts() {
         return 1
     fi
 
-    nvm_without_nounset nvm install --lts
-    nvm_without_nounset nvm use --delete-prefix --lts
-    ensure_node
+    nvm_without_nounset nvm install --lts || return 1
+    nvm_without_nounset nvm use --delete-prefix --lts || return 1
+    ensure_node || return 1
     print_message success "Node.js LTS installed."
 }
 
@@ -106,7 +106,7 @@ replace_node() {
         print_message success "Removed ~/.nvm"
     fi
 
-    install_nvm skip-apt-prompt
+    install_nvm skip-apt-prompt || return 1
     install_node_lts
 }
 
@@ -242,7 +242,8 @@ uninstall_all_coding_cli_tools() {
     # the directories wiped above. Delete the orphan script and surgically strip
     # the statusline entry, leaving the rest of config.toml intact.
     remove_path_under_home "$HOME/.codex/statusline.js"
-    run_statusline_reset "codex-reset.sh"
+    # Pin the default profile so an inherited CODEX_HOME is not reset instead.
+    CODEX_HOME="$HOME/.codex" run_statusline_reset "codex-reset.sh"
 
     # vibespec install-state tracking.
     remove_path_under_home "$HOME/.config/vibespec"
@@ -343,7 +344,7 @@ install_claude_code() {
     fi
     ensure_node || return 1
     require_installer_npm "Claude Code" "@anthropic-ai/claude-code" || return 1
-    npm install -g @anthropic-ai/claude-code
+    npm install -g @anthropic-ai/claude-code || return 1
     print_message success "Claude Code installed."
     record_install "tool:claude-code" "tool" "npm package @anthropic-ai/claude-code" "$(command -v claude 2>/dev/null || true)"
     command_exists claude && print_message info "Version: $(claude --version 2>/dev/null || echo 'restart terminal to verify')"
@@ -359,11 +360,11 @@ install_codex() {
     fi
     if command_exists curl; then
         require_installer_url "Codex" "https://chatgpt.com/codex/install.sh" || return 1
-        curl -fsSL https://chatgpt.com/codex/install.sh | sh
+        curl -fsSL https://chatgpt.com/codex/install.sh | sh || return 1
     elif command_exists npm; then
         ensure_node || return 1
         require_installer_npm "Codex" "@openai/codex" || return 1
-        npm install -g @openai/codex
+        npm install -g @openai/codex || return 1
     else
         print_message error "Neither curl nor npm found. Install manually."
         return 1
@@ -383,7 +384,7 @@ install_antigravity() {
     fi
     if command_exists curl; then
         require_installer_url "Antigravity CLI" "https://antigravity.google/cli/install.sh" || return 1
-        curl -fsSL https://antigravity.google/cli/install.sh | bash
+        curl -fsSL https://antigravity.google/cli/install.sh | bash || return 1
     else
         print_message error "curl not found. Install manually."
         return 1

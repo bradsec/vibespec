@@ -107,10 +107,18 @@ install_config() {
         done
         print_message info "Existing SHA256: $(sha256_file "$dest")"
         print_message info "New SHA256: $(sha256_file "$new_file")"
-        cp "$dest" "$backup_path"
+        if ! cp "$dest" "$backup_path"; then
+            rm -f "$new_file"
+            print_message error "Backup failed; left ${dest} unchanged."
+            return 1
+        fi
         print_message info "Backed up existing file: ${backup_path}"
     fi
-    mv "$new_file" "$dest"
+    if ! mv "$new_file" "$dest"; then
+        rm -f "$new_file"
+        print_message error "Could not write ${dest}."
+        return 1
+    fi
     print_message success "Rules installed: ${dest}"
     record_install "$install_id" "config" "RULES.md" "$dest"
     if [[ -n "${TOOL_RESTART[$tool]:-}" ]]; then

@@ -159,7 +159,31 @@ EOF
     done
 }
 
+test_codex_rules_keep_file_when_backup_fails() {
+    local test_home="$TMPDIR/backup-fail-home"
+    local bin="$TMPDIR/backup-fail-bin"
+    mkdir -p "$test_home/.codex" "$bin"
+    printf '# AGENTS.md\nkept rules\n' > "$test_home/.codex/AGENTS.md"
+    printf '# RULES.md\nnew rules\n' > "$TMPDIR/backup-fail-payload"
+    # run_install calls the installer inside `if !`, which disables errexit,
+    # so the installer must stop on a failed backup by itself.
+    cat > "$bin/cp" <<'EOF'
+#!/usr/bin/env bash
+[[ "${@: -1}" == *.bak* ]] && exit 1
+exec /bin/cp "$@"
+EOF
+    chmod +x "$bin/cp"
+    HOME="$test_home" PATH="$bin:$TMPDIR/bin:$PATH" RULES_TEST_PAYLOAD="$TMPDIR/backup-fail-payload" bash -c '
+        source "'"$ROOT"'/src/config.sh"
+        pause() { :; }
+        run_install install_config "Codex"
+    ' > "$TMPDIR/backup-fail.out" 2>&1
+    assert_contains "$TMPDIR/backup-fail.out" "install config failed"
+    assert_contains "$test_home/.codex/AGENTS.md" "kept rules"
+}
+
 test_codex_rules_preserve_same_day_backups
 test_codex_rules_reject_invalid_downloads
+test_codex_rules_keep_file_when_backup_fails
 
 echo "config rules tests passed"
