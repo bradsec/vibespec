@@ -206,18 +206,42 @@ mirror_copy_paths() {
 }
 
 mirror_claude_mcp() {
-    local source_config="$1" target_config="$2" snapshot="$3"
+    local source_config="$1" target_config="$2" snapshot="$3" source_dir="$4" target_dir="$5"
     if [[ -e "$target_config" ]]; then
         mkdir -p "$snapshot/global-config" || return 1
         cp "$target_config" "$snapshot/global-config/.claude.json" || return 1
     fi
-    python3 - "$source_config" "$target_config" <<'PY'
+    MIRROR_SOURCE="$source_dir" MIRROR_TARGET="$target_dir" MIRROR_HOME="$HOME" MIRROR_NAME="$MIRROR_DEFAULT_NAME" \
+        python3 - "$source_config" "$target_config" <<'PY'
 import json
 import os
+import re
 import sys
 import tempfile
 
 source_path, target_path = sys.argv[1], sys.argv[2]
+
+# Same prefixes as mirror_rewrite_paths, so MCP commands and args that point
+# into the source profile point at the target profile instead.
+source_dir = os.environ["MIRROR_SOURCE"]
+target_dir = os.path.realpath(os.environ["MIRROR_TARGET"])
+home = os.environ["MIRROR_HOME"]
+name = os.environ["MIRROR_NAME"]
+prefixes = {os.path.abspath(source_dir), os.path.realpath(source_dir)}
+if os.path.realpath(source_dir) == os.path.realpath(os.path.join(home, name)):
+    prefixes |= {os.path.join(home, name), f"~/{name}", f"$HOME/{name}", f"${{HOME}}/{name}"}
+alternatives = "|".join(re.escape(p) for p in sorted(prefixes, key=len, reverse=True))
+pattern = re.compile(f"(?:{alternatives})(?=[/\"'\\s]|$)", re.MULTILINE)
+
+
+def rewrite(value):
+    if isinstance(value, str):
+        return pattern.sub(lambda _match: target_dir, value)
+    if isinstance(value, list):
+        return [rewrite(item) for item in value]
+    if isinstance(value, dict):
+        return {key: rewrite(item) for key, item in value.items()}
+    return value
 
 
 def load(path):
@@ -236,7 +260,7 @@ if target is None:
     target = {}
 
 if "mcpServers" in source:
-    target["mcpServers"] = source["mcpServers"]
+    target["mcpServers"] = rewrite(source["mcpServers"])
 else:
     target.pop("mcpServers", None)
 
@@ -267,7 +291,8 @@ mirror_rewrite_paths() {
         fi
     done
     [[ ${#files[@]} -gt 0 ]] || return 0
-    MIRROR_SOURCE="$source" MIRROR_TARGET="$target" MIRROR_HOME="$HOME" \
+    local unquoted
+    unquoted="$(MIRROR_SOURCE="$source" MIRROR_TARGET="$target" MIRROR_HOME="$HOME" \
         MIRROR_NAME="$MIRROR_DEFAULT_NAME" python3 - "${files[@]}" <<'PY'
 import os
 import re
@@ -285,12 +310,21 @@ if os.path.realpath(source) == os.path.realpath(os.path.join(home, name)):
 alternatives = "|".join(re.escape(p) for p in sorted(prefixes, key=len, reverse=True))
 pattern = re.compile(f"(?:{alternatives})(?=[/\"'\\s]|$)", re.MULTILINE)
 
+# A target with spaces or shell metacharacters splits an unquoted shell word.
+# Paths that open a string or follow a quote stay intact, so only report others.
+needs_quoting = re.search(r"[^\w@%+=:,./~-]", target) is not None
+
 for path in sys.argv[1:]:
     with open(path, encoding="utf-8") as fh:
         text = fh.read()
     updated = pattern.sub(lambda _match: target, text)
     if updated == text:
         continue
+    if needs_quoting and any(
+        m.start() > 0 and text[m.start() - 1] not in "\"'"
+        for m in pattern.finditer(text)
+    ):
+        print(path)
     mode = os.stat(path).st_mode & 0o7777
     tmp = f"{path}.vibespec-tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
@@ -300,6 +334,12 @@ for path in sys.argv[1:]:
     # shared file it pointed at (for example a dotfiles repo) stays unchanged.
     os.replace(tmp, path)
 PY
+)" || return 1
+    [[ -n "$unquoted" ]] || return 0
+    print_message warning "Rewritten commands in these files may need shell quoting for ${target}:"
+    while IFS= read -r path; do
+        printf '  %s\n' "$path"
+    done <<< "$unquoted"
 }
 
 mirror_scan_refs() {
@@ -391,7 +431,7 @@ mirror_apply() {
     fi
     mirror_copy_paths "$source" "$target" "$snapshot" || return 1
     if [[ "$tool" == claude ]]; then
-        mirror_claude_mcp "$source_config" "$target_config" "$snapshot" || return 1
+        mirror_claude_mcp "$source_config" "$target_config" "$snapshot" "$source" "$target" || return 1
     fi
     mirror_rewrite_paths "$source" "$target" || return 1
     for file in "${MIRROR_REWRITE[@]}"; do
@@ -430,7 +470,7 @@ mirror_profile() {
     record_install "mirror:${tool}:$(slugify "$target")" "mirror" "$source" "$target" "$snapshot"
     print_message success "Mirrored ${source} onto ${target}"
     print_message info "Previous target files: ${snapshot}"
-    print_message info "To restore, move the snapshot contents back into ${target}."
+    print_message info "To restore, move the snapshot contents back into ${target}; README \"Mirroring profiles\" covers .claude.json and newly added paths."
 }
 
 mirror_menu_profile() {

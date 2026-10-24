@@ -340,8 +340,28 @@ test_claude_rewrites_profile_paths() {
     # Skills stay byte-identical and are reported instead.
     assert_contains "$dst/skills/alpha/SKILL.md" "see $src/skills/alpha"
     assert_contains "$TMPDIR/rewrite.out" "skills/alpha/SKILL.md"
+    # "dst claude" needs shell quoting and the statusLine command is unquoted.
+    assert_contains "$TMPDIR/rewrite.out" "may need shell quoting"
+    assert_contains "$TMPDIR/rewrite.out" "$dst/settings.json"
 }
 test_claude_rewrites_profile_paths
+
+test_claude_rewrites_mcp_server_paths() {
+    local home="$TMPDIR/mcp-rewrite-home" src dst
+    src="$home/src"
+    dst="$home/dst"
+    make_claude_source "$src"
+    make_claude_target "$dst"
+    cat > "$src/.claude.json" <<EOF
+{"mcpServers": {"local": {"command": "$src/hooks/mcp.sh", "args": ["--root", "$src/skills"]}}}
+EOF
+    run_mirror "$home" y claude "$src" "$dst" > "$TMPDIR/mcp-rewrite.out" 2>&1
+    assert_contains "$dst/.claude.json" "\"$dst/hooks/mcp.sh\""
+    assert_contains "$dst/.claude.json" "\"$dst/skills\""
+    assert_not_contains "$dst/.claude.json" "$src/"
+    assert_not_contains "$TMPDIR/mcp-rewrite.out" "may need shell quoting"
+}
+test_claude_rewrites_mcp_server_paths
 
 test_default_profile_rewrites_home_forms() {
     local home="$TMPDIR/default-home" dst
