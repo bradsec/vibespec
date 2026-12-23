@@ -5,39 +5,38 @@
 # shellcheck disable=SC2034
 MENU_CHOICE=""
 
-# Colors
-if [[ "$(tput colors 2>/dev/null || echo 0)" -ge 256 ]]; then
-    RED='\033[38;5;203m'
-    GREEN='\033[38;5;76m'
-    YELLOW='\033[38;5;220m'
-    BLUE='\033[38;5;75m'
-    CYAN='\033[38;5;87m'
-    G_BLUE='\033[1;38;5;75m'
-    G_RED='\033[1;38;5;203m'
-    G_YELLOW='\033[1;38;5;220m'
-    G_GREEN='\033[1;38;5;120m'
-else
-    RED='\033[0;31m'
-    GREEN='\033[0;32m'
-    YELLOW='\033[1;33m'
-    BLUE='\033[0;34m'
-    CYAN='\033[0;36m'
-    G_BLUE='\033[1;34m'
-    G_RED='\033[1;31m'
-    G_YELLOW='\033[1;33m'
-    G_GREEN='\033[1;32m'
+# Keep plain output free of style escapes, including resets.
+RED='' GREEN='' YELLOW='' BLUE='' CYAN='' MUTED='' BOLD='' NC=''
+if [[ -z ${NO_COLOR:-} && ${TERM:-dumb} != dumb ]]; then
+    colors=$(tput colors 2>/dev/null || echo 0)
+    if (( colors >= 256 )); then
+        RED=$'\033[38;5;203m'
+        GREEN=$'\033[38;5;120m'
+        YELLOW=$'\033[38;5;214m'
+        BLUE=$'\033[38;5;111m'
+        CYAN=$'\033[38;5;87m'
+        MUTED=$'\033[38;5;244m'
+    elif (( colors >= 8 )); then
+        RED=$'\033[31m'
+        GREEN=$'\033[32m'
+        YELLOW=$'\033[33m'
+        BLUE=$'\033[34m'
+        CYAN=$'\033[36m'
+    fi
+    if (( colors >= 8 )); then
+        BOLD=$'\033[1m'
+        NC=$'\033[0m'
+    fi
 fi
-BOLD='\033[1m'
-NC='\033[0m'
 
 print_message() {
     local type="$1" msg="$2"
     case "$type" in
-        info)    echo -e "${GREEN}[INFO]${NC} ${msg}" ;;
-        success) echo -e "${GREEN}[OK]${NC} ${msg}" ;;
-        warning) echo -e "${YELLOW}[WARN]${NC} ${msg}" ;;
-        error)   echo -e "${RED}[ERROR]${NC} ${msg}" >&2 ;;
-        header)  echo -e "\n${BOLD}${G_GREEN}==> ${msg}${NC}" ;;
+        info)    printf '%s[INFO]%s %s\n' "$BLUE" "$NC" "$msg" ;;
+        success) printf '%s[OK]%s %s\n' "$GREEN" "$NC" "$msg" ;;
+        warning) printf '%s[WARN]%s %s\n' "$YELLOW" "$NC" "$msg" ;;
+        error)   printf '%s[ERROR]%s %s\n' "$RED" "$NC" "$msg" >&2 ;;
+        header)  printf '\n%s==> %s%s\n' "$BOLD$BLUE" "$msg" "$NC" ;;
     esac
 }
 
@@ -146,7 +145,7 @@ confirm_word() {
     local word="${1:-CONFIRM}"
     local prompt="${2:-Type ${word} to proceed}"
     local reply
-    printf '%b%s: %b' "${G_RED}" "${prompt}" "${NC}" 2>/dev/null > /dev/tty || true
+    printf '%b%s: %b' "$BOLD$RED" "${prompt}" "${NC}" 2>/dev/null > /dev/tty || true
     read -r reply 2>/dev/null < /dev/tty || reply=""
     [[ "${reply}" == "${word}" ]]
 }
@@ -173,7 +172,7 @@ remove_path_under_home() {
 }
 
 pause() {
-    printf '%bPress Enter to continue...%b' "${GREEN}" "${NC}" 2>/dev/null > /dev/tty || true
+    printf '%bPress Enter to continue...%b' "$CYAN" "$NC" 2>/dev/null > /dev/tty || true
     read -r _ 2>/dev/null < /dev/tty || true
 }
 
@@ -182,103 +181,141 @@ pause() {
 run_install() {
     local fn="$1"; shift
     if ! "$fn" "$@"; then
-        print_message warning "${fn//_/ } failed — see errors above."
+        print_message warning "${fn//_/ } failed. See errors above."
     fi
     pause
 }
 
 _vibespec_ascii() {
-    echo -e ""
-    echo -e "${G_GREEN}▐${GREEN}▄▄${GREEN}▌${G_GREEN}  ▐${GREEN}▄▄${GREEN}▌${G_GREEN}▐${GREEN}▄▄▄▄▄▄▄▄${GREEN}▌${G_GREEN}▐${GREEN}▄▄▄▄▄▄▄${GREEN}▌${G_GREEN}  ▐${GREEN}▄▄▄▄▄▄▄${GREEN}▌${G_GREEN} ▐${GREEN}▄▄▄▄▄▄▄${GREEN}▌${G_GREEN}▐${GREEN}▄▄▄▄▄▄▄${GREEN}▌${G_GREEN}  ▐${GREEN}▄▄▄▄▄▄▄${GREEN}▌${G_GREEN} ▐${GREEN}▄▄▄▄▄▄▄${GREEN}▌${NC}"
-    echo -e "${G_GREEN}▐${GREEN}██${GREEN}▌${G_GREEN}  ▐${GREEN}██${GREEN}▌${G_GREEN}   ▐${GREEN}██${GREEN}▌${G_GREEN}   ▐${GREEN}██${GREEN}▌${G_GREEN}  ▐${GREEN}██${GREEN}▌${G_GREEN}▐${GREEN}██${GREEN}▌${G_GREEN}      ▐${GREEN}██${GREEN}▌${G_GREEN}      ▐${GREEN}██${GREEN}▌${G_GREEN}  ▐${GREEN}██${GREEN}▌${G_GREEN}▐${GREEN}██${GREEN}▌${G_GREEN}      ▐${GREEN}██${GREEN}▌${G_GREEN}      ${NC}"
-    echo -e "${G_GREEN}▐${GREEN}██${GREEN}▌${G_GREEN}  ▐${GREEN}██${GREEN}▌${G_GREEN}   ▐${GREEN}██${GREEN}▌${G_GREEN}   ▐${GREEN}██${GREEN}▌${G_GREEN}▐${GREEN}█${GREEN}██${GREEN}▌${G_GREEN} ▐${GREEN}██████${GREEN}▌${G_GREEN}   ▐${GREEN}██████${GREEN}▌${G_GREEN} ▐${GREEN}██${GREEN}▌${G_GREEN}▐${GREEN}█${GREEN}██${GREEN}▌${G_GREEN} ▐${GREEN}██████${GREEN}▌${G_GREEN}  ▐${GREEN}██${GREEN}▌${G_GREEN}      ${NC}"
-    echo -e "${GREEN}▐${G_GREEN}▀▀${GREEN}▌${G_GREEN}  ${GREEN}▐${G_GREEN}▀▀${GREEN}▌${G_GREEN}   ${GREEN}▐${G_GREEN}▀▀${GREEN}▌${G_GREEN}   ${GREEN}▐${G_GREEN}▀▀${GREEN}▌${G_GREEN}  ${GREEN}▐${G_GREEN}▀▀${GREEN}▌${GREEN}▐${G_GREEN}▀▀${GREEN}▌${G_GREEN}            ${GREEN}▐${G_GREEN}▀▀${GREEN}▌${GREEN}▐${G_GREEN}▀▀${GREEN}▌${G_GREEN}      ${GREEN}▐${G_GREEN}▀▀${GREEN}▌${G_GREEN}      ${GREEN}▐${G_GREEN}▀▀${GREEN}▌${G_GREEN}      ${NC}"
-    echo -e "${G_GREEN} ${GREEN}▐${GREEN}▄▄▄▄▄▄${GREEN}▌${G_GREEN} ${GREEN}▐${GREEN}▄▄▄▄▄▄▄▄${GREEN}▌${GREEN}▐${GREEN}▄▄▄▄▄▄▄${GREEN}▌${G_GREEN}  ${GREEN}▐${GREEN}▄▄▄▄▄▄▄${GREEN}▌${GREEN}▐${GREEN}▄▄▄▄▄▄▄${GREEN}▌${G_GREEN} ${GREEN}▐${GREEN}▄▄${GREEN}▌${G_GREEN}       ${GREEN}▐${GREEN}▄▄▄▄▄▄▄${GREEN}▌${G_GREEN} ${GREEN}▐${GREEN}▄▄▄▄▄▄▄${GREEN}▌${NC}"
-    echo -e ""
+    printf '  %s█   █ ▀█▀ █▀▀▄ █▀▀▀  %s█▀▀▀ █▀▀█ █▀▀▀ █▀▀▀%s\n' "$BOLD$BLUE" "$CYAN" "$NC"
+    printf '  %s▀▄ ▄▀  █  █▀▀▄ █▀▀   %s▀▀▀█ █▀▀▀ █▀▀  █%s\n' "$BOLD$BLUE" "$CYAN" "$NC"
+    printf '  %s  ▀   ▀▀▀ ▀▀▀  ▀▀▀▀  %s▀▀▀▀ ▀    ▀▀▀▀ ▀▀▀▀%s\n' "$BOLD$BLUE" "$CYAN" "$NC"
+}
+
+# Draw from menu_select's local arrays. Reserve the last column and row to
+# avoid automatic wrapping and scrolling, even on the last line of the menu.
+_menu_draw() {
+    local first=0 end=$count roomy=0 i label detail marker style number group=''
+    local width=$((cols - 9)) space hint=Back
+    [[ ${items[count-1]} == Exit ]] && hint=Exit
+    if (( selected >= 0 && cols >= 44 && rows >= count + 2 * headings + 11 )); then
+        roomy=1
+        printf '\n'
+        _vibespec_ascii
+        printf '\n  %s/ %s%s%s\n' "$BLUE" "$BOLD" "${title:0:width}" "$NC"
+    else
+        printf '  %svibespec%s / %s%s%s\n' "$BLUE" "$NC" "$BOLD" "${title:0:cols-16}" "$NC"
+    fi
+
+    # On short screens, allow room for a heading above every visible item.
+    if (( selected >= 0 && count + headings + 4 > rows )); then
+        local page=$(( (rows - 4) / 2 ))
+        first=$(( selected / page * page ))
+        end=$(( first + page ))
+        (( end > count )) && end=$count
+    fi
+    (( roomy )) && printf '\n'
+    for ((i=first; i<end; i++)); do
+        if [[ ${groups[i]} != "$group" ]]; then
+            group=${groups[i]}
+            (( roomy && i > first )) && printf '\n'
+            printf '  %s:: %s%s\n' "$CYAN" "${group:0:width}" "$NC"
+        fi
+        label=${items[i]}
+        detail=''
+        if [[ -n ${details[i]:-} ]] && (( width >= 30 && ${#label} < 20 )); then
+            detail=${details[i]}
+            space=$((width - 20))
+            # Profile paths may use two cells per character. Keep the filename visible.
+            [[ $detail == *[![:ascii:]]* ]] && space=$((space / 2))
+            if (( ${#detail} > space )); then
+                detail="...${detail:3-space}"
+            fi
+            printf -v label '%-20s' "$label"
+        fi
+        marker=' ' style='' number=$MUTED
+        if (( i == selected )); then
+            marker='>' style=$BOLD$BLUE number=$BOLD$CYAN
+        fi
+        [[ $label == '! '* ]] && style=$BOLD$RED
+        if [[ $label == Back || $label == Exit ]]; then
+            (( roomy )) && printf '\n'
+            (( i != selected )) && style=$MUTED
+        fi
+        printf '  %s%s %2d)%s %s%s%s%s%s\n' "$number" "$marker" "$((i+1))" "$NC" \
+            "$style" "${label:0:width}" "$NC$MUTED" "$detail" "$NC"
+    done
+    if (( selected >= 0 )); then
+        printf '\n'
+        if (( cols >= 50 )); then
+            printf '  %sUp/Down or j/k%s move    %sEnter%s select    %sq%s %s\n' \
+                "$CYAN" "$NC$MUTED" "$NC$CYAN" "$NC$MUTED" "$NC$CYAN" "$NC$MUTED" "$hint$NC"
+        else
+            printf '  j/k   Enter   q\n'
+        fi
+    fi
 }
 
 # Arrow-key interactive menu. Sets MENU_CHOICE to the selected 1-based number.
-# Usage: menu_select "Title" "Item1" "Item2" ...
+# ":: Section" and "| Detail" (after a label) do not count. "! Danger" stays selectable.
 menu_select() {
     local title="$1"; shift
-    local options=("$@")
-    local selected=0
-    local options_count="${#options[@]}"
-    local tty="/dev/tty"
-    local key sequence idx
-
-    if [[ ${options_count} -eq 0 ]]; then
+    local -a items groups details
+    local count=0 headings=0 group='' item selected=0 key sequence
+    local cols rows
+    MENU_CHOICE=''
+    for item in "$@"; do
+        item=${item//[[:cntrl:]]/?}
+        if [[ $item == ':: '* ]]; then
+            group=${item#':: '}
+            (( headings += 1 ))
+            continue
+        elif [[ $item == '| '* && $count -gt 0 ]]; then
+            details[count-1]=${item#'| '}
+            continue
+        fi
+        groups[count]=$group
+        items[count]=$item
+        (( count += 1 ))
+    done
+    if (( ! count )); then
         print_message error "No menu options supplied."
         return 1
     fi
 
-    # Non-interactive fallback (no TTY)
-    if ! { true < "${tty}"; } 2>/dev/null || ! { true > "${tty}"; } 2>/dev/null; then
-        {
-            _vibespec_ascii
-            echo -e "  ${BOLD}${G_GREEN}${title}${NC}"
-            echo
-            for idx in "${!options[@]}"; do
-                printf "  ${GREEN}%2d) %s${NC}\n" "$((idx + 1))" "${options[$idx]}"
-            done
-            echo
-            printf "  ${GREEN}Select [1-%d]: ${NC}" "${options_count}"
-        } >&2
-        local choice
-        read -r choice
-        MENU_CHOICE="${choice}"
-        return 0
-    fi
+    while [[ -t 0 && -t 2 && ${TERM:-dumb} != dumb ]]; do
+        cols=${COLUMNS:-$(tput cols 2>/dev/null || echo 60)}
+        rows=${LINES:-$(tput lines 2>/dev/null || echo 20)}
+        [[ $cols =~ ^[1-9][0-9]{0,4}$ && $rows =~ ^[1-9][0-9]{0,4}$ ]] || break
+        (( cols >= 22 && rows >= 6 )) || break
 
-    _draw_items() {
-        for idx in "${!options[@]}"; do
-            printf "\033[2K" > "${tty}"
-            if [[ "${idx}" -eq "${selected}" ]]; then
-                printf "  ${BOLD}${GREEN}>  %2d)${NC} ${BOLD}${GREEN}%s${NC}\n" \
-                    "$((idx + 1))" "${options[$idx]}" > "${tty}"
-            else
-                printf "     ${GREEN}%2d)  %s${NC}\n" "$((idx + 1))" "${options[$idx]}" > "${tty}"
-            fi
-        done
-    }
-
-    {
-        clear
-        _vibespec_ascii
-        echo -e "  ${BOLD}${G_GREEN}${title}${NC}"
-        echo -e "  ${GREEN}$(printf '─%.0s' $(seq 1 50))${NC}"
-        echo -e "  ${GREEN}↑↓ or j/k to navigate  ·  Enter to select  ·  q to quit${NC}"
-        echo
-    } > "${tty}"
-    _draw_items
-
-    while true; do
-        IFS= read -rsn1 key < "${tty}" || return 1
-        case "${key}" in
-            $'\x1b')
-                IFS= read -rsn2 -t 0.1 sequence < "${tty}" || sequence=""
-                case "${sequence}" in
-                    "[A") (( selected-- )) || true ;;
-                    "[B") (( selected++ )) || true ;;
-                esac
-                ;;
-            j|J) (( selected++ )) || true ;;
-            k|K) (( selected-- )) || true ;;
-            "")
-                MENU_CHOICE="$((selected + 1))"
-                return 0
-                ;;
-            q|Q)
-                # shellcheck disable=SC2034
-                MENU_CHOICE="${options_count}"
-                return 0
-                ;;
+        printf '\033[H\033[J%s\n' "$(_menu_draw)" >&2
+        IFS= read -rsn1 key || return 1
+        if [[ $key == $'\033' ]]; then
+            IFS= read -rsn2 -t 0.1 sequence || sequence=''
+            case "$sequence" in
+                '[A'|'OA') key=k ;;
+                '[B'|'OB') key=j ;;
+            esac
+        fi
+        case "$key" in
+            j|J) selected=$(( (selected + 1) % count )) ;;
+            k|K) selected=$(( (selected + count - 1) % count )) ;;
+            '') MENU_CHOICE=$((selected + 1)); return 0 ;;
+            q|Q) MENU_CHOICE=$count; return 0 ;;
         esac
+    done
 
-        [[ "${selected}" -lt 0 ]] && selected=$(( options_count - 1 ))
-        [[ "${selected}" -ge "${options_count}" ]] && selected=0
-
-        printf "\033[%dA" "${options_count}" > "${tty}"
-        _draw_items
+    selected=-1
+    cols=1024
+    _menu_draw >&2
+    while true; do
+        printf '  Select [1-%d]: ' "$count" >&2
+        read -r key || return 1
+        [[ $key == [qQ] ]] && key=$count
+        if [[ $key =~ ^[1-9][0-9]*$ && ${#key} -le ${#count} && $key -le $count ]]; then
+            MENU_CHOICE=$key
+            return 0
+        fi
     done
 }

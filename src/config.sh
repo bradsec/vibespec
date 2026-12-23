@@ -134,13 +134,15 @@ install_custom_config() {
 
 main() {
     while true; do
-        menu_select "Configure AI Coding Rules" \
-            "Configure Claude Code  (${TOOL_PATHS["Claude Code"]})" \
-            "Configure Codex        (${TOOL_PATHS["Codex"]})" \
-            "Configure Antigravity  (~/.gemini/AGENTS.md)" \
-            "Configure all tools" \
-            "Configure Claude Code in custom profile" \
-            "Configure Codex in custom profile" \
+        menu_select "Coding Rules" \
+            ":: Default profiles" \
+            "Claude Code"         "| ${TOOL_PATHS["Claude Code"]}" \
+            "Codex"               "| ${TOOL_PATHS["Codex"]}" \
+            "Antigravity CLI"     "| ${TOOL_PATHS["Antigravity CLI"]}" \
+            "All tools" \
+            ":: Custom profile" \
+            "Claude Code" \
+            "Codex" \
             "Back"
         case "$MENU_CHOICE" in
             1) run_install install_config "Claude Code" ;;

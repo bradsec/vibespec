@@ -37,10 +37,10 @@ run_script() {
 main() {
     while true; do
         menu_select "Main Menu" \
-            "Install AI Coding CLI Tools" \
-            "Configure AI Coding Rules" \
-            "Install Status Lines" \
-            "Mirror Profiles" \
+            "CLI Tools"           "| Install, verify or remove" \
+            "Coding Rules"        "| Configure rule files" \
+            "Status Lines"        "| Install or reset" \
+            "Mirror Profiles"     "| Copy settings between profiles" \
             "Exit"
         case "$MENU_CHOICE" in
             1) run_script "tools.sh" ;;

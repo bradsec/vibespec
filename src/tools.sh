@@ -396,15 +396,18 @@ install_antigravity() {
 
 main() {
     while true; do
-        menu_select "Install AI Coding CLI Tools" \
-            "Install nvm (Node Version Manager)" \
-            "Replace Node.js/nvm" \
-            "Install Claude Code" \
-            "Install Codex (OpenAI)" \
-            "Install Antigravity CLI (Google)" \
-            "Install all" \
-            "Verify installers (no install)" \
-            "Remove ALL agents + wipe all config (DESTRUCTIVE)" \
+        menu_select "CLI Tools" \
+            ":: Node.js" \
+            "Install nvm"         "| Node Version Manager" \
+            "! Replace Node.js and nvm" \
+            ":: Install" \
+            "Claude Code" \
+            "Codex"               "| OpenAI" \
+            "Antigravity CLI"     "| Google" \
+            "All tools"           "| Includes nvm" \
+            ":: Maintenance" \
+            "Verify installers"   "| No installation" \
+            "! Remove all agents and wipe their configuration" \
             "Back"
         case "$MENU_CHOICE" in
             1) run_install install_nvm ;;

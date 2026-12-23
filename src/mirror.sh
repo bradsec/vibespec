@@ -484,8 +484,9 @@ mirror_menu_profile() {
 main() {
     while true; do
         menu_select "Mirror Profiles" \
-            "Mirror Claude Code profile" \
-            "Mirror Codex profile" \
+            ":: Copy settings between profiles" \
+            "Claude Code" \
+            "Codex" \
             "Back"
         case "$MENU_CHOICE" in
             1) run_install mirror_menu_profile claude "Claude Code" ;;

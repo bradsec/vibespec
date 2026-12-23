@@ -96,19 +96,22 @@ reset_all() {
 
 main() {
     while true; do
-        menu_select "Install / Reset Status Lines" \
-            "Install Claude Code statusline" \
-            "Install Codex statusline" \
-            "Install Antigravity CLI statusline" \
-            "Install all statuslines" \
-            "Reset Claude Code statusline" \
-            "Reset Codex statusline" \
-            "Reset Antigravity CLI statusline" \
-            "Reset all statuslines" \
-            "Install Claude Code statusline in custom profile" \
-            "Install Codex statusline in custom profile" \
-            "Reset Claude Code statusline in custom profile" \
-            "Reset Codex statusline in custom profile" \
+        menu_select "Status Lines" \
+            ":: Install" \
+            "Claude Code" \
+            "Codex" \
+            "Antigravity CLI" \
+            "All status lines" \
+            ":: Reset" \
+            "Claude Code" \
+            "Codex" \
+            "Antigravity CLI" \
+            "All status lines" \
+            ":: Custom profile" \
+            "Install Claude Code" \
+            "Install Codex" \
+            "Reset Claude Code" \
+            "Reset Codex" \
             "Back"
         case "$MENU_CHOICE" in
             1)  run_statusline_script "cc-install.sh" ;;
