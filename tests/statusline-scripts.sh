@@ -75,17 +75,32 @@ assert_has "$out" "Haiku" "cc minimal payload"
 
 # ── Antigravity ──────────────────────────────────────────────────────────────
 
-agy_json='{"model":{"display_name":"Gemini"},"effort":{"level":"medium"},
-"workspace":{"current_dir":"/tmp/proj"},"cwd":"/tmp/proj",
-"cost":{"total_cost_usd":1.2},
-"context_window":{"total_input_tokens":240000,"context_window_size":1000000,"used_percentage":24},
-"prompt_cache":{"hit_ratio":0.6}}'
+# Payload shape from https://antigravity.google/docs/cli/statusline/
+agy_json='{"model":{"id":"gemini-helium","display_name":"Gemini Helium","effort":"medium"},
+"workspace":{"current_dir":"/tmp/proj"},"cwd":"/tmp/proj","plan_tier":"Pro",
+"cost":{"total_usd":1.2,"subagent_usd":0,"estimated":false},
+"context_window":{"total_input_tokens":240000,"context_window_size":1000000,"used_percentage":24.3,
+"current_usage":{"input_tokens":4000,"cache_creation_input_tokens":0,"cache_read_input_tokens":6000}},
+"quota":{"gemini-weekly":{"remaining_fraction":0.9378,"reset_time":"2036-07-06T07:50:32Z"},
+"gemini-5h":{"remaining_fraction":0.25},"off":{"remaining_fraction":0.1,"disabled":true},
+"credits":{"remaining_amount":1500}}}'
 out="$(run antigravity-statusline.js "$agy_json")"
-assert_has "$out" "Gemini [medium]" "agy effort"
+assert_has "$out" "Pro │ Gemini Helium [medium]" "agy plan and effort"
 assert_has "$out" "24%"             "agy used_percentage"
 assert_has "$out" "/ 1.0M"          "agy window size"
 assert_has "$out" "\$ 1.20"         "agy session cost"
-assert_has "$out" "60%"             "agy prompt_cache.hit_ratio"
+assert_has "$out" "60%"             "agy cache rate"
+assert_has "$out" "GEMINI 5H █████░ 75% · GEMINI WEEKLY ░░░░░░ 6% ↺" "agy quota, most used first"
+assert_has "$out" "CREDITS 1.5k left" "agy quota amount"
+case "$out" in *"OFF"*) fail "agy shows a disabled quota: $out" ;; esac
+
+out="$(run antigravity-statusline.js "${agy_json%\}},\"terminal_width\":60}")"
+while IFS= read -r line; do
+    [[ ${#line} -le 60 ]] || fail "agy line exceeds 60 columns (${#line}): $line"
+done <<< "$out"
+assert_has "$out" "GEMINI 5H" "agy narrow keeps the most used quota"
+raw="$(printf '%s' "$agy_json" | NO_COLOR=1 node "$ROOT/statuslines/antigravity-statusline.js")"
+case "$raw" in *$'\x1b['*) fail "agy ignores NO_COLOR" ;; esac
 
 out="$(run antigravity-statusline.js '{"model":"Gemini"}')"
 assert_has "$out" "Gemini" "agy minimal payload"
@@ -181,6 +196,36 @@ while IFS= read -r line; do
     [[ ${#line} -le 80 ]] || fail "cc line exceeds 80 columns (${#line}): $line"
 done < <(printf '%s' "$long" | COLUMNS=80 node "$ROOT/statuslines/cc-statusline.js" | sed -E 's/\x1b\[[0-9;]*m//g')
 assert_has "$(run cc-statusline.js "$long")" "90% cold" "cc marks a cold prompt cache"
+
+# Prompt cache state: expiry countdown, re-cache size and misses.
+now="$(date +%s)"
+cache_json() { printf '{"cwd":"/tmp/proj","prompt_cache":{"hit_ratio":0.9,%s}}' "$1"; }
+out="$(run cc-statusline.js "$(cache_json "\"warm\":true,\"expires_at\":$((now + 290)),\"misses\":0")")"
+assert_has "$out" "90% warm 5m" "cc warm cache countdown"
+assert_lacks "$out" "miss" "cc hides zero misses"
+out="$(run cc-statusline.js "$(cache_json "\"warm\":true,\"expires_at\":$((now - 5)),\"recache_tokens_if_cold\":45000")")"
+assert_has "$out" "90% cold re-cache 45.0k" "cc expired cache reads cold"
+out="$(run cc-statusline.js "$(cache_json '"warm":false,"misses":2,"last_miss_cause":{"causes":["tools_changed"]}')")"
+assert_has "$out" "90% cold miss 2 (tools_changed)" "cc cache misses"
+out="$(COLUMNS=30 run cc-statusline.js "$(cache_json '"warm":false,"recache_tokens_if_cold":45000,"misses":2')")"
+assert_has "$out" "90% cold" "cc narrow keeps cold"
+assert_lacks "$out" "re-cache" "cc narrow drops cache detail"
+
+# 5h pace: warns only when usage reaches 100% before the reset.
+export TMPDIR="$TEST_TMP/pace"
+mkdir -p "$TMPDIR"
+pace_file="$TMPDIR/vibespec-cc-pace-$(printf '%s' "$CLAUDE_CONFIG_DIR" | node -e 'process.stdout.write(require("crypto").createHash("sha256").update(require("fs").readFileSync(0)).digest("hex"))').json"
+pace_line() { # <reset epoch>: usage rose from 40% to 60% in 20 minutes
+    printf '[{"at":%s000,"pct":40,"reset":%s}]' "$((now - 1200))" "$1" > "$pace_file"
+    run cc-statusline.js "{\"rate_limits\":{\"five_hour\":{\"used_percentage\":60,\"resets_at\":$1}}}"
+}
+assert_has "$(pace_line "$((now + 7200))")" "→100% ~40m" "cc pace warning"
+assert_lacks "$(pace_line "$((now + 1200))")" "→100%" "cc no pace warning when the reset comes first"
+printf 'not json' > "$pace_file"
+out="$(run cc-statusline.js "{\"rate_limits\":{\"five_hour\":{\"used_percentage\":60,\"resets_at\":$((now + 7200))}}}")"
+assert_has "$out" "60%" "cc survives a corrupt pace file"
+assert_lacks "$out" "→100%" "cc no pace from one sample"
+unset TMPDIR
 
 # Account info is re-read when ~/.claude.json changes.
 printf '%s' '{"oauthAccount":{"displayName":"Alexandra"}}' > "$CLAUDE_CONFIG_DIR/.claude.json"

@@ -3,14 +3,13 @@
 // Config: ~/.gemini/antigravity-cli/settings.json
 //   "statusLine": { "type": "command", "command": "node ~/.gemini/antigravity-cli/statusline.js" }
 //
-// Stdin JSON is assumed to match the Claude Code statusline schema. This is
-// not verified against a published Antigravity CLI contract, so every field
-// access is optional-chained and the script degrades to whatever is present:
-//   model.display_name, effort.level, workspace.current_dir, session_id,
+// Stdin JSON follows https://antigravity.google/docs/cli/statusline/. Fields
+// used here, all optional:
+//   model.{display_name, effort}, plan_tier, workspace.current_dir, cwd,
 //   context_window.{used_percentage, remaining_percentage, context_window_size,
 //     total_input_tokens, total_output_tokens, current_usage},
-//   prompt_cache.hit_ratio, cost.total_cost_usd,
-//   rate_limits.{five_hour, seven_day}, credits.used_percentage (speculative)
+//   quota.<bucket>.{remaining_fraction, remaining_amount, reset_time, disabled},
+//   cost.total_usd, terminal_width
 
 const { execFileSync } = require('child_process');
 const path = require('path');
@@ -18,7 +17,9 @@ const path = require('path');
 // ── Visual helpers ─────────────────────────────────────────────────────────────
 
 const R = '\x1b[0m';
-function color(ansi, text) { return `${ansi}${text}${R}`; }
+// NO_COLOR (https://no-color.org): any non-empty value turns colors off.
+const NO_COLOR = !!process.env.NO_COLOR;
+function color(ansi, text) { return NO_COLOR ? String(text) : `${ansi}${text}${R}`; }
 
 function bold(t)      { return color('\x1b[1m',           t); }
 function white(t)     { return color('\x1b[97m',          t); }
@@ -28,7 +29,7 @@ function green(t)     { return color('\x1b[38;5;120m',    t); }
 function amber(t)     { return color('\x1b[38;5;214m',    t); }
 function orange(t)    { return color('\x1b[38;5;208m',    t); }
 function red(t)       { return color('\x1b[38;5;203m',    t); }
-function blinkRed(t)  { return color('\x1b[5;38;5;196m',  t); }
+function critical(t)  { return color('\x1b[1;38;5;196m',  t); }
 function mutedGray(t) { return color('\x1b[38;5;244m',    t); }
 
 function usageColor(pct, text) {
@@ -36,7 +37,7 @@ function usageColor(pct, text) {
   if (pct <  65) return amber(text);
   if (pct <  80) return orange(text);
   if (pct <  92) return red(text);
-  return blinkRed(text);
+  return critical(text);
 }
 
 function metricBar(label, pct, segments) {
@@ -58,7 +59,7 @@ function cacheBar(label, pct, segments) {
 }
 
 // Per-turn cache hit rate: read tokens / all input tokens for the last API
-// call. Fallback only. Returns null when fields are absent.
+// call. Returns null when fields are absent.
 function turnCacheHitRate(currentUsage) {
   if (!currentUsage || currentUsage.cache_read_input_tokens == null) return null;
   const fresh = currentUsage.input_tokens ?? 0;
@@ -70,12 +71,42 @@ function turnCacheHitRate(currentUsage) {
   return (read / total) * 100;
 }
 
-// Session cache hit rate: prefer prompt_cache.hit_ratio (0..1) when the host
-// sends it, mirroring Claude Code; fall back to the per-turn estimate.
-function cacheHitRate(data) {
-  const ratio = data.prompt_cache?.hit_ratio;
-  if (Number.isFinite(ratio) && ratio >= 0 && ratio <= 1) return ratio * 100;
-  return turnCacheHitRate(data.context_window?.current_usage);
+// Width of a rendered line in terminal columns, without ANSI codes.
+function visibleWidth(text) {
+  return [...text.replace(/\x1b\[[0-9;]*m/g, '')].length;
+}
+
+// The first layout that fits `cols`, else the most compact one.
+function fitLine(layouts, cols) {
+  if (!Number.isFinite(cols) || cols <= 0) return layouts[0];
+  return layouts.find((l) => visibleWidth(l) <= cols) || layouts[layouts.length - 1];
+}
+
+// " ↺ HH:MM", with the weekday when the reset is a day or more away.
+function resetSuffix(isoTime) {
+  const at = typeof isoTime === 'string' ? Date.parse(isoTime) : NaN;
+  if (!Number.isFinite(at)) return '';
+  const d = new Date(at);
+  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  const day = at - Date.now() >= 24 * 60 * 60 * 1000
+    ? `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()]} ` : '';
+  return mutedGray(` ↺ ${day}${hm}`);
+}
+
+// Usage of each quota bucket, most used first. Bucket IDs come from the host
+// (for example "gemini-weekly") and double as labels.
+function quotaBuckets(quota) {
+  if (!quota || typeof quota !== 'object') return [];
+  return Object.entries(quota)
+    .filter(([, q]) => q && !q.disabled)
+    .map(([id, q]) => ({
+      label: id.replace(/[^A-Za-z0-9]+/g, ' ').trim().toUpperCase(),
+      used: Number.isFinite(q.remaining_fraction) ? (1 - q.remaining_fraction) * 100 : null,
+      amount: Number.isFinite(q.remaining_amount) ? q.remaining_amount : null,
+      reset: q.reset_time,
+    }))
+    .filter((b) => b.used !== null || b.amount !== null)
+    .sort((a, b) => (b.used ?? -1) - (a.used ?? -1));
 }
 
 // ── Git status ─────────────────────────────────────────────────────────────────
@@ -130,7 +161,8 @@ process.stdin.on('end', () => {
 
     const modelRaw = data.model;
     const model    = (typeof modelRaw === 'object' ? modelRaw?.display_name : modelRaw) || 'Antigravity';
-    const effort   = data.effort?.level ? mutedGray(` [${data.effort.level}]`) : '';
+    const effort   = typeof modelRaw?.effort === 'string' ? mutedGray(` [${modelRaw.effort}]`) : '';
+    const plan     = typeof data.plan_tier === 'string' && data.plan_tier ? green(data.plan_tier) : '';
     const dir      = data.workspace?.current_dir || data.cwd || process.cwd();
     const dirname  = path.basename(dir);
     const cw       = data.context_window || {};
@@ -140,12 +172,8 @@ process.stdin.on('end', () => {
     // ── Context bar ─────────────────────────────────────────────────────────
     // Prefer used_percentage; use the complement of remaining_percentage as a
     // fallback for hosts that do not send it.
-    let ctxPart = '';
-    if (Number.isFinite(cw.used_percentage)) {
-      ctxPart = metricBar('CTX', Math.round(cw.used_percentage), 8);
-    } else if (Number.isFinite(cw.remaining_percentage)) {
-      ctxPart = metricBar('CTX', 100 - cw.remaining_percentage, 8);
-    }
+    const ctxPct = Number.isFinite(cw.used_percentage) ? cw.used_percentage
+      : Number.isFinite(cw.remaining_percentage) ? 100 - cw.remaining_percentage : null;
 
     // ── Context occupancy tokens ───────────────────────────────────────────
     let tokenPart = '';
@@ -162,54 +190,23 @@ process.stdin.on('end', () => {
 
     // ── Cost (session) ────────────────────────────────────────────────────
     let costPart = '';
-    const costUsd = data.cost?.total_cost_usd;
+    const costUsd = data.cost?.total_usd;
     if (typeof costUsd === 'number' && costUsd > 0) {
       costPart = `${cyan(bold('$'))} ${white(costUsd.toFixed(2))}`;
     }
 
     // ── Cache hit rate ────────────────────────────────────────────────────
     let cachePart = '';
-    const hitRate = cacheHitRate(data);
+    const hitRate = turnCacheHitRate(cw.current_usage);
     if (hitRate != null) {
       cachePart = cacheBar('CACHE', hitRate, 6);
     }
 
-    // ── Rate limits (subscription) or G1 credits ────────────────────────────
-    let fiveHourPart = '';
-    let sevenDayPart = '';
-
-    const fiveHour = data.rate_limits?.five_hour;
-    const sevenDay = data.rate_limits?.seven_day;
-
-    if (Number.isFinite(fiveHour?.used_percentage)) {
-      const pct = Math.round(fiveHour.used_percentage);
-      let resetStr = '';
-      if (Number.isFinite(fiveHour.resets_at) && Math.abs(fiveHour.resets_at) <= 8.64e12) {
-        const d  = new Date(fiveHour.resets_at * 1000);
-        const hh = String(d.getHours()).padStart(2, '0');
-        const mm = String(d.getMinutes()).padStart(2, '0');
-        resetStr = mutedGray(` ↺ ${hh}:${mm}`);
-      }
-      fiveHourPart = metricBar('5H', pct, 6) + resetStr;
-    }
-
-    if (Number.isFinite(sevenDay?.used_percentage)) {
-      const pct = Math.round(sevenDay.used_percentage);
-      let resetStr = '';
-      if (Number.isFinite(sevenDay.resets_at) && Math.abs(sevenDay.resets_at) <= 8.64e12) {
-        const d    = new Date(sevenDay.resets_at * 1000);
-        const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-        resetStr = mutedGray(` ↺ ${days[d.getDay()]} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`);
-      }
-      sevenDayPart = metricBar('7D', pct, 6) + resetStr;
-    }
-
-    // G1 credits (Antigravity v1.0.3+): field shape TBD, handle gracefully
-    let creditsPart = '';
-    const credits = data.credits;
-    if (credits != null && Number.isFinite(credits.used_percentage)) {
-      creditsPart = metricBar('G1', Math.round(credits.used_percentage), 6);
-    }
+    // ── Quota ─────────────────────────────────────────────────────────────
+    const buckets = quotaBuckets(data.quota);
+    const bucketPart = (b, segments, resets) => (b.used !== null
+      ? metricBar(b.label, b.used, segments)
+      : `${cyan(bold(b.label))} ${white(fmt(b.amount))} left`) + (resets ? resetSuffix(b.reset) : '');
 
     // ── Git info ─────────────────────────────────────────────────────────────
     let gitPart = '';
@@ -233,14 +230,31 @@ process.stdin.on('end', () => {
     const sep    = mutedGray(' │ ');
     const dotSep = mutedGray(' · ');
 
-    const leftParts = [softBlue(model) + effort, white(dirname)].filter(Boolean).join(sep);
-    const rightParts = [ctxPart, fiveHourPart, sevenDayPart, creditsPart]
-      .filter(Boolean)
-      .join(dotSep);
-
-    const line1 = rightParts ? leftParts + sep + rightParts : leftParts;
-    const line2Parts = [gitPart, tokenPart, costPart, cachePart].filter(Boolean).join(dotSep);
-    const output = line2Parts ? line1 + '\n' + line2Parts : line1;
+    const cols = data.terminal_width;
+    const line1For = ({ plan: withPlan, dir: withDir, bars, resets, quotas }) => {
+      const left = [withPlan ? plan : '', softBlue(model) + effort, withDir ? white(dirname) : '']
+        .filter(Boolean).join(sep);
+      const right = [
+        ctxPct === null ? '' : metricBar('CTX', ctxPct, bars ? 8 : 4),
+        ...buckets.slice(0, quotas).map((b) => bucketPart(b, bars ? 6 : 3, resets)),
+      ].filter(Boolean).join(dotSep);
+      return right ? left + sep + right : left;
+    };
+    // Narrow terminals: drop the plan, then the reset times and bar length,
+    // then all but the most used quota, then the directory.
+    const line1 = fitLine([
+      { plan: true, dir: true, bars: true, resets: true },
+      { dir: true, bars: true, resets: true },
+      { dir: true },
+      { dir: true, quotas: 1 },
+      { quotas: 1 },
+    ].map(line1For), cols);
+    const line2 = fitLine([
+      [gitPart, tokenPart, costPart, cachePart],
+      [gitPart, costPart, cachePart],
+      [gitPart, cachePart],
+    ].map((parts) => parts.filter(Boolean).join(dotSep)), cols);
+    const output = line2 ? line1 + '\n' + line2 : line1;
 
     process.stdout.write(output);
   } catch (_) {

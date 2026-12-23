@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Claude Code Statusline - Enhanced Edition
 // Shows pretty bars for: context usage, session (5h) usage, weekly (7d) usage
-// Line 2: git status + token counts
+// plus a warning when the 5h window will run out before it resets
+// Line 2: git status + token counts + prompt cache state
 
 const fs = require('fs');
 const path = require('path');
@@ -28,7 +29,7 @@ function green(t)      { return color('\x1b[38;5;120m',    t); }   // soft green
 function amber(t)      { return color('\x1b[38;5;214m',    t); }   // orange-amber — moderate
 function orange(t)     { return color('\x1b[38;5;208m',    t); }   // deep orange — elevated
 function red(t)        { return color('\x1b[38;5;203m',    t); }   // soft red — high
-function critical(t)   { return color('\x1b[1;38;5;196m',  t); }   // blinking bright red — critical
+function critical(t)   { return color('\x1b[1;38;5;196m',  t); }   // bold bright red — critical
 function mutedGray(t)  { return color('\x1b[38;5;244m',    t); }   // separator / secondary
 
 // Color ramp for usage bars — green → amber → orange → red → bold red.
@@ -254,6 +255,52 @@ function readAccountInfo(configFile) {
   }
 }
 
+// ── 5h usage pace ─────────────────────────────────────────────────────────────
+// Each change of the 5h percentage is kept as a sample in a temp file, shared
+// by the sessions of one profile. The rise over the last hour of samples tells
+// whether usage reaches 100% before the window resets. Returns the minutes
+// left until then, or null when it doesn't or there are too few samples.
+const PACE_WINDOW_MS = 60 * 60 * 1000;
+const PACE_MIN_SPAN_MS = 10 * 60 * 1000;   // a shorter span is too noisy
+
+function minutesToLimit(fiveHour) {
+  const pct = fiveHour?.used_percentage;
+  const reset = fiveHour?.resets_at;
+  if (!Number.isFinite(pct) || !Number.isFinite(reset)) return null;
+  const now = Date.now();
+  const profile = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+  const cachePath = path.join(os.tmpdir(),
+    `vibespec-cc-pace-${crypto.createHash('sha256').update(profile).digest('hex')}.json`);
+  let samples = [];
+  try {
+    const saved = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+    if (Array.isArray(saved)) {
+      samples = saved.filter(s => s && s.reset === reset && Number.isFinite(s.pct) &&
+        s.at <= now && now - s.at <= PACE_WINDOW_MS);
+    }
+  } catch (_) {}
+  if (samples[samples.length - 1]?.pct !== pct) {
+    samples.push({ at: now, pct, reset });
+    const tempPath = `${cachePath}.${crypto.randomBytes(8).toString('hex')}.tmp`;
+    try {
+      fs.writeFileSync(tempPath, JSON.stringify(samples), { mode: 0o600, flag: 'wx' });
+      fs.renameSync(tempPath, cachePath);
+    } catch (_) {
+      try { fs.unlinkSync(tempPath); } catch (_) {}
+    }
+  }
+  const first = samples[0];
+  const last = samples[samples.length - 1];
+  const rise = last.pct - first.pct;
+  if (last.at - first.at < PACE_MIN_SPAN_MS || rise <= 0 || pct >= 100) return null;
+  const fullAt = last.at + ((100 - pct) / rise) * (last.at - first.at);
+  return fullAt < reset * 1000 ? Math.max(1, Math.round((fullAt - now) / 60000)) : null;
+}
+
+function fmtMinutes(mins) {
+  return mins >= 60 ? `~${Math.floor(mins / 60)}h ${mins % 60}m` : `~${mins}m`;
+}
+
 // Width of a rendered line in terminal columns: ANSI codes take none, and
 // every character used here (including the bar and arrow glyphs) takes one.
 function visibleWidth(text) {
@@ -326,13 +373,29 @@ process.stdin.on('end', () => {
 
     // ── Cache hit rate ─────────────────────────────────────────────────────
     // Session-wide when prompt_cache is present, else the per-turn estimate.
-    // The ratio is historical, so mark a cold cache: the next request rebuilds it.
-    let cachePart = '';
+    // The ratio is historical, so show the cache state too: minutes until a
+    // warm cache expires, or the tokens the next request re-caches when cold,
+    // and misses with the likely cause of the last one. Compact layouts keep
+    // only the bar and `cold`.
+    const pc = data.prompt_cache;
     const hitRate = cacheHitRate(data);
-    if (hitRate != null) {
-      cachePart = cacheBar('CACHE', hitRate, 6);
-      if (data.prompt_cache?.warm === false) cachePart += ' ' + amber('cold');
-    }
+    const cachePart = (detail) => {
+      if (hitRate == null) return '';
+      const parts = [cacheBar('CACHE', hitRate, 6)];
+      const minsLeft = Number.isFinite(pc?.expires_at) ? Math.ceil((pc.expires_at - Date.now() / 1000) / 60) : null;
+      if (pc?.warm === false || (pc?.warm && minsLeft !== null && minsLeft <= 0)) {
+        const recache = detail && Number.isFinite(pc.recache_tokens_if_cold)
+          ? ` re-cache ${fmtTokens(pc.recache_tokens_if_cold)}` : '';
+        parts.push(orange(`cold${recache}`));
+      } else if (detail && pc?.warm && minsLeft !== null) {
+        parts.push(mutedGray(`warm ${minsLeft}m`));
+      }
+      if (detail && pc?.misses > 0) {
+        const cause = pc.last_miss_cause?.causes?.[0];
+        parts.push(red(`miss ${pc.misses}${typeof cause === 'string' ? ` (${cause})` : ''}`));
+      }
+      return parts.join(' ');
+    };
 
     // ── Rate limit bars (claude.ai subscription only) ──────────────────────
     // Built per layout, like the context bar; compact layouts can also drop
@@ -352,6 +415,9 @@ process.stdin.on('end', () => {
     const windowPart = (label, w, withDay, segments, resets) => (Number.isFinite(w?.used_percentage)
       ? metricBar(label, Math.round(w.used_percentage), segments) + (resets ? resetSuffix(w.resets_at, withDay) : '')
       : '');
+    // At this pace the 5h window runs out before it resets: " →100% ~40m".
+    const minsToLimit = minutesToLimit(fiveHour);
+    const paceNote = minsToLimit === null ? '' : ` ${orange(`→100% ${fmtMinutes(minsToLimit)}`)}`;
     const spendLimitPart = (segments) => (Number.isFinite(spendLimit?.used_percentage)
       ? metricBar('SPEND', spendLimit.used_percentage, segments)
       : '');
@@ -415,7 +481,7 @@ process.stdin.on('end', () => {
       : null;
 
     const shortName = (name, max) => ([...name].length > max ? [...name].slice(0, max - 1).join('') + '…' : name);
-    const line1For = ({ account, bars, resets, nameMax = Infinity }) => {
+    const line1For = ({ account, bars, resets, pace = true, nameMax = Infinity }) => {
       const leftParts = [
         account ? acctPart : null,
         softBlue(model) + effort,
@@ -423,35 +489,38 @@ process.stdin.on('end', () => {
       ].filter(Boolean).join(sep);
       const rightParts = [
         ctxPart(bars ? 8 : 4),
-        windowPart('5H', fiveHour, false, bars ? 6 : 3, resets),
+        windowPart('5H', fiveHour, false, bars ? 6 : 3, resets) + (pace ? paceNote : ''),
         windowPart('7D', sevenDay, true, bars ? 6 : 3, resets),
         spendLimitPart(bars ? 6 : 3),
       ].filter(Boolean).join(dotSep);
       return rightParts ? leftParts + sep + rightParts : leftParts;
     };
     // Narrow terminals: drop the account first, then shorten the bars, then
-    // the reset times, then the session name.
+    // the reset times, then the session name, then the pace warning.
     const line1 = fitLine([
       { account: true, bars: true, resets: true },
       { account: false, bars: true, resets: true },
       { account: false, bars: false, resets: true },
       { account: false, bars: false, resets: false },
       { account: false, bars: false, resets: false, nameMax: 16 },
+      { account: false, bars: false, resets: false, nameMax: 16, pace: false },
     ].map(line1For));
 
     // Line 2: dir (+ remote) · git · tokens · cost · cache; when it doesn't
-    // fit, drop the remote, then the token counts, then the cost.
-    const line2For = (withRemote, withTokens, withCost) => {
-      const dirPart = white(dirname) + (withRemote && remoteLabel ? dotSep + mutedGray(remoteLabel) : '');
-      return [dirPart, gitPart, withTokens ? tokenPart : '', withCost ? costPart : '', cachePart]
+    // fit, drop the remote, then the cache detail, then the token counts, then
+    // the cost.
+    const line2For = ({ remote, detail, tokens, cost }) => {
+      const dirPart = white(dirname) + (remote && remoteLabel ? dotSep + mutedGray(remoteLabel) : '');
+      return [dirPart, gitPart, tokens ? tokenPart : '', cost ? costPart : '', cachePart(detail)]
         .filter(Boolean).join(dotSep);
     };
     const line2Parts = fitLine([
-      line2For(true, true, true),
-      line2For(false, true, true),
-      line2For(false, false, true),
-      line2For(false, false, false),
-    ]);
+      { remote: true, detail: true, tokens: true, cost: true },
+      { detail: true, tokens: true, cost: true },
+      { tokens: true, cost: true },
+      { cost: true },
+      {},
+    ].map(line2For));
     const output     = line2Parts
       ? line1 + '\n' + line2Parts
       : line1;
